@@ -46,6 +46,32 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    // The headline balance is a base amount that grows by a fixed step every
+    // 24 hours. Keeping the base and the moment it was set means every device
+    // computes the same amount, and the amount keeps moving while the app is
+    // closed.
+    balanceBase: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+    balanceUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+    // Encrypted keystore for the wallet, so the same wallet opens on any device
+    // the owner signs in from. It is encrypted with the six-digit code, which
+    // the server only ever stores as a bcrypt hash, so the server cannot read
+    // the private keys it holds.
+    vault: {
+      type: String,
+      default: '',
+    },
+    vaultAddresses: {
+      type: Map,
+      of: { type: String, trim: true, maxlength: 128 },
+      default: {},
+    },
   },
   { timestamps: true }
 );

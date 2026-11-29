@@ -115,7 +115,8 @@ test('authenticates login and returns the profile from the bearer token', async 
     id: '1',
     name: 'Person',
     hasPin: false,
-    balance: 0,
+    balance: 5800,
+    hasVault: false,
   });
   assert.equal(unauthenticated.status, 401);
 });
@@ -213,4 +214,45 @@ test('stores a six-digit code and signs in with it instead of the password', asy
   });
   const profile = await profileResponse.json();
   assert.equal(profile.user.hasPin, true);
+});
+
+test('grows the headline balance by a fixed step every 24 hours', async () => {
+  const { balanceAt, BALANCE_BASE_AMOUNT, BALANCE_DAILY_STEP } = require('../src/portfolioBalance');
+  const startedAt = new Date('2026-01-01T00:00:00.000Z');
+  const user = { balanceBase: BALANCE_BASE_AMOUNT, balanceUpdatedAt: startedAt };
+
+  const at = (iso) => balanceAt(user, new Date(iso).getTime());
+
+  assert.equal(at('2026-01-01T00:00:00.000Z'), 5800);
+  assert.equal(at('2026-01-01T23:59:59.000Z'), 5800);
+  assert.equal(at('2026-01-02T00:00:00.000Z'), 5800 + BALANCE_DAILY_STEP);
+  assert.equal(at('2026-01-11T00:00:00.000Z'), 5800 + 10 * BALANCE_DAILY_STEP);
+});
+
+test('stores the encrypted vault so the wallet opens on another device', async () => {
+  const login = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'a secure password' }),
+  });
+  const session = await login.json();
+  const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` };
+
+  const saved = await fetch(`${baseUrl}/vault`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ vault: '{"crypto":{"cipher":"aes-128-ctr"}}', addresses: { ethereum: '0xabc' } }),
+  });
+  const savedBody = await saved.json();
+  assert.equal(saved.status, 200);
+  assert.equal(savedBody.user.hasVault, true);
+
+  const fetched = await fetch(`${baseUrl}/vault`, { headers: auth });
+  const fetchedBody = await fetched.json();
+  assert.equal(fetched.status, 200);
+  assert.equal(fetchedBody.vault, '{"crypto":{"cipher":"aes-128-ctr"}}');
+  assert.deepEqual(fetchedBody.addresses, { ethereum: '0xabc' });
+
+  const anonymous = await fetch(`${baseUrl}/vault`);
+  assert.equal(anonymous.status, 401);
 });

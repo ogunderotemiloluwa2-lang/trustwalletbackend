@@ -1,13 +1,34 @@
 const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { parseBalance } = require('./portfolioBalance');
+const { parseBalance, balanceAt, ensureBalanceSchedule } = require('./portfolioBalance');
 
 const TOKEN_LIFETIME_SECONDS = 60 * 60;
 const PASSWORD_HASH_COST = 12;
 const PIN_PATTERN = /^\d{6}$/;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_BYTES = 72;
+// An encrypted keystore is a few kilobytes of JSON; the cap keeps a malformed
+// payload from bloating the account document.
+const MAX_VAULT_LENGTH = 64 * 1024;
+const MAX_VAULT_ADDRESSES = 40;
+const VAULT_ADDRESS_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,40}$/;
+
+/**
+ * Normalises the per-network address map stored beside the vault, dropping
+ * anything that is not a short string.
+ */
+const sanitizeVaultAddresses = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key, address]) =>
+        VAULT_ADDRESS_KEY_PATTERN.test(key) && typeof address === 'string' && address.trim().length > 0
+      )
+      .slice(0, MAX_VAULT_ADDRESSES)
+      .map(([key, address]) => [key, address.trim().slice(0, 128)])
+  );
+};
 
 const encodeTokenPart = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
@@ -59,11 +80,14 @@ const verifyToken = (token, secret, now = Date.now()) => {
 const credentialLookup = (secret, scope, value) =>
   crypto.createHmac('sha256', secret).update(`${scope}:${value}`).digest('hex');
 
-const toProfile = (user) => ({
+const toProfile = (user, now = Date.now()) => ({
   id: String(user._id),
   name: user.name || '',
   hasPin: Boolean(user.pinHash),
-  balance: Number.isFinite(user.balance) ? user.balance : 0,
+  balance: balanceAt(user, now),
+  // Whether the encrypted keystore is on the server, so a device that has never
+  // seen this wallet knows it can fetch one instead of asking for a restore.
+  hasVault: Boolean(user.vault),
 });
 
 const asyncRoute = (handler) => (request, response, next) => {
@@ -102,9 +126,12 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
       passwordHash,
       passwordLookup: credentialLookup(jwtSecret, 'password', password),
     });
+    // The headline balance starts at its base amount and grows from today.
+    ensureBalanceSchedule(user, now());
+    await user.save();
     return response.status(201).json({
       token: createToken(user._id, jwtSecret, now()),
-      user: toProfile(user),
+      user: toProfile(user, now()),
     });
   }));
 
@@ -140,9 +167,12 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
         error: pin ? 'That six-digit code is not recognised.' : 'That wallet password is not recognised.',
       });
     }
+    // Accounts created before the balance grew on a schedule are seeded here so
+    // they start from the base amount rather than a stale zero.
+    if (ensureBalanceSchedule(user, now())) await user.save();
     return response.json({
       token: createToken(user._id, jwtSecret, now()),
-      user: toProfile(user),
+      user: toProfile(user, now()),
     });
   }));
 
@@ -162,7 +192,7 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
     user.pinHash = await bcrypt.hash(pin, PASSWORD_HASH_COST);
     user.pinLookup = credentialLookup(jwtSecret, 'pin', pin);
     await user.save();
-    return response.json({ user: toProfile(user) });
+    return response.json({ user: toProfile(user, now()) });
   }));
 
   router.get('/me', asyncRoute(async (request, response) => {
@@ -171,7 +201,45 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
 
     const user = await User.findById(payload.sub).select('+pinHash');
     if (!user) return response.status(401).json({ error: 'Authentication required.' });
-    return response.json({ user: toProfile(user) });
+    if (ensureBalanceSchedule(user, now())) await user.save();
+    return response.json({ user: toProfile(user, now()) });
+  }));
+
+  // Stores the encrypted keystore on the account so the same wallet opens on
+  // any device the owner signs in from. The payload is encrypted with the
+  // six-digit code, which the server only holds as a bcrypt hash, so the
+  // private keys stay unreadable to the server.
+  router.post('/vault', asyncRoute(async (request, response) => {
+    const payload = verifyToken(readBearerToken(request), jwtSecret, now());
+    if (!payload) return response.status(401).json({ error: 'Authentication required.' });
+
+    const body = request.body;
+    const vault = body && typeof body.vault === 'string' ? body.vault : '';
+    if (!vault || vault.length > MAX_VAULT_LENGTH) {
+      return response.status(400).json({ error: 'A wallet vault is required.' });
+    }
+
+    const user = await User.findById(payload.sub);
+    if (!user) return response.status(401).json({ error: 'Authentication required.' });
+    user.vault = vault;
+    user.vaultAddresses = sanitizeVaultAddresses(body && body.addresses);
+    await user.save();
+    return response.json({ user: toProfile(user, now()) });
+  }));
+
+  // Returns the encrypted keystore for the signed-in account. It is useless
+  // without the six-digit code, which is never sent to the server in a form it
+  // can reverse.
+  router.get('/vault', asyncRoute(async (request, response) => {
+    const payload = verifyToken(readBearerToken(request), jwtSecret, now());
+    if (!payload) return response.status(401).json({ error: 'Authentication required.' });
+
+    const user = await User.findById(payload.sub);
+    if (!user) return response.status(401).json({ error: 'Authentication required.' });
+    const addresses = user.vaultAddresses instanceof Map
+      ? Object.fromEntries(user.vaultAddresses)
+      : (user.vaultAddresses && typeof user.vaultAddresses === 'object' ? { ...user.vaultAddresses } : {});
+    return response.json({ vault: user.vault || '', addresses });
   }));
 
   // Stores the headline balance on the account so every device shows the same
@@ -189,8 +257,11 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
     const user = await User.findById(payload.sub);
     if (!user) return response.status(401).json({ error: 'Authentication required.' });
     user.balance = amount;
+    // Setting the amount by hand restarts the growth schedule from that amount.
+    user.balanceBase = amount;
+    user.balanceUpdatedAt = new Date(now());
     await user.save();
-    return response.json({ user: toProfile(user) });
+    return response.json({ user: toProfile(user, now()) });
   }));
 
   return router;
