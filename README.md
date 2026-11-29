@@ -48,6 +48,23 @@ npm run dev          # http://localhost:5000
 `npm run setup:db` is a one-time step; it creates `.env` from `.env.example` and
 fills in a random `JWT_SECRET`.
 
+### Database migrations
+
+```bash
+npm run migrate:db   # align MongoDB indexes with the Mongoose schemas
+```
+
+`npm run migrate:db` calls `syncIndexes()` on the `User` and `Wallet` models. It
+drops indexes that are no longer part of a schema and creates any that are
+missing, and it is idempotent, so it is safe to run repeatedly.
+
+Run it after deploying a schema change that removes or renames a field. The
+account schema used to be email-based; when accounts moved to credential
+lookups the `email` field was removed but its unique index stayed in MongoDB.
+Because new accounts have no email, they all shared the same missing index key,
+so only the first signup succeeded and every later one failed with a duplicate
+key error. `npm run migrate:db` removes that stale index.
+
 ## Environment variables
 
 | Key | Required | Description |

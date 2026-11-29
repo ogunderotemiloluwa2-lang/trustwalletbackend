@@ -24,6 +24,7 @@ const { credentialLookup } = require('../src/auth');
 const MONGODB_URI = process.env.MONGODB_URI;
 const JWT_SECRET = process.env.JWT_SECRET || 'integration-test-secret-that-is-long-enough';
 const TEST_PASSWORD = `integration-test-password-${Date.now()}`;
+const SECOND_TEST_PASSWORD = `${TEST_PASSWORD}-second`;
 
 const describeWithDatabase = MONGODB_URI ? describe : describe.skip;
 
@@ -49,9 +50,21 @@ describeWithDatabase('MongoDB integration', () => {
   });
 
   after(async () => {
-    // Remove only the user this suite created.
-    await User.deleteMany({ passwordLookup: credentialLookup(JWT_SECRET, 'password', TEST_PASSWORD) });
-    if (server) await new Promise((resolve) => server.close(resolve));
+    // Remove only the users this suite created.
+    await User.deleteMany({
+      passwordLookup: {
+        $in: [
+          credentialLookup(JWT_SECRET, 'password', TEST_PASSWORD),
+          credentialLookup(JWT_SECRET, 'password', SECOND_TEST_PASSWORD),
+        ],
+      },
+    });
+    if (server) {
+      // Close idle keep-alive sockets too, otherwise the process waits for the
+      // default keep-alive timeout before it can exit.
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
     await mongoose.disconnect();
   });
 
@@ -120,5 +133,28 @@ describeWithDatabase('MongoDB integration', () => {
 
     const wrongPin = await call('POST', '/api/auth/login', { pin: '000000' });
     assert.equal(wrongPin.status, 401, JSON.stringify(wrongPin.body));
+  });
+
+  // Regression test: the account schema used to be email-based, and the unique
+  // `email_1` index outlived the field. Every account created afterwards has no
+  // email, so they all collided on the same missing index key and only the first
+  // signup succeeded. A second registration must therefore keep working.
+  it('registers more than one account without an email address', async () => {
+    const second = await call('POST', '/api/auth/register', {
+      name: 'Integration Test Two',
+      password: SECOND_TEST_PASSWORD,
+    });
+
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    assert.equal(second.body.user.name, 'Integration Test Two');
+
+    const login = await call('POST', '/api/auth/login', { password: SECOND_TEST_PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+  });
+
+  it('has no stale index on a field the schema no longer defines', async () => {
+    const indexes = await User.collection.indexes();
+    const stale = indexes.filter((index) => index.key && 'email' in index.key);
+    assert.deepEqual(stale, [], `stale email index still present: ${JSON.stringify(stale)}`);
   });
 });
