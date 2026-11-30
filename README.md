@@ -18,7 +18,6 @@ in the browser and never reach this service.
 | `POST` | `/api/auth/login` | – | Exchange a wallet password or a known account id + six-digit code for a profile + JWT |
 | `POST` | `/api/auth/pin` | Bearer | Store the six-digit sign-in code for the session account |
 | `GET` | `/api/auth/me` | Bearer | Return the profile for the session token |
-| `POST` | `/api/auth/balance` | `Bearer` | Store the headline balance on the account |
 | `POST` | `/api/wallets` | Bearer | Upsert the wallet record for the session account |
 | `GET` | `/api/wallets` | Bearer | List the wallets owned by the session account |
 
@@ -31,14 +30,10 @@ Codes are scoped to an account and may be reused by different owners. Passwords
 are located with a keyed digest and checked against bcrypt hashes; codes are
 checked against the bcrypt hash stored for that account.
 
-The profile returned by every auth route includes `hasPin`, which tells the front
-end whether the account already has a six-digit code, and `balance`, the headline
-USD amount owned by the account. The balance lives on the user document, so it is
-identical on every device and is never reset by signing out or by removing a
-wallet from a device. It starts at `5845` and grows once every 24 hours by a
-random amount of at most `200`, ramping up to that ceiling over the first 30
-days. The random amount is derived from the account id and the day number, so
-refreshing the app never changes the number on screen.
+The profile returned by auth routes includes `hasPin`, which tells the front end
+whether the account already has a six-digit code. Portfolio value is calculated
+by the frontend from on-chain holdings and current market prices; it is not
+stored as an account balance or increased by the API.
 
 ## Local development
 

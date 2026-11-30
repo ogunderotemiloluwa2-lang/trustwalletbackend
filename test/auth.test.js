@@ -127,78 +127,7 @@ test('authenticates login and returns the profile from the bearer token', async 
     id: '000000000000000000000001',
     name: 'Person',
     hasPin: false,
-    balance: 5845,
     hasVault: false,
-  });
-  assert.equal(unauthenticated.status, 401);
-});
-
-test('returns the same headline balance on every read so a refresh never changes it', async () => {
-  const login = await fetch(`${baseUrl}/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'a secure password' }),
-  });
-  const session = await login.json();
-  const auth = { Authorization: `Bearer ${session.token}` };
-
-  const readBalance = async () => {
-    const response = await fetch(`${baseUrl}/me`, { headers: auth });
-    const body = await response.json();
-    return body.user.balance;
-  };
-
-  const first = await readBalance();
-  assert.equal(first, 5845);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    assert.equal(await readBalance(), first);
-  }
-  assert.equal(session.user.balance, first);
-});
-
-test('stores the headline balance on the account so it survives signing out', async () => {
-  const login = await fetch(`${baseUrl}/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'a secure password' }),
-  });
-  const session = await login.json();
-
-  const invalid = await fetch(`${baseUrl}/balance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
-    body: JSON.stringify({ balance: -1 }),
-  });
-  assert.equal(invalid.status, 400);
-
-  const saved = await fetch(`${baseUrl}/balance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
-    body: JSON.stringify({ balance: 250 }),
-  });
-  const body = await saved.json();
-  assert.equal(saved.status, 200);
-  assert.equal(body.user.balance, 250);
-
-  // A fresh sign-in must read the stored amount back rather than resetting it.
-  const secondLogin = await fetch(`${baseUrl}/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'a secure password' }),
-  });
-  const secondSession = await secondLogin.json();
-  assert.equal(secondSession.user.balance, 250);
-
-  const profileResponse = await fetch(`${baseUrl}/me`, {
-    headers: { Authorization: `Bearer ${secondSession.token}` },
-  });
-  const profile = await profileResponse.json();
-  assert.equal(profile.user.balance, 250);
-
-  const unauthenticated = await fetch(`${baseUrl}/balance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ balance: 250 }),
   });
   assert.equal(unauthenticated.status, 401);
 });
@@ -327,53 +256,6 @@ test('asks for the password when a legacy code is shared by two accounts', async
   });
   assert.equal(byPassword.status, 200);
   assert.equal((await byPassword.json()).user.id, second.user.id);
-});
-
-test('grows the headline balance by a random amount of at most 200 every 24 hours', async () => {
-  const {
-    balanceAt,
-    BALANCE_BASE_AMOUNT,
-    BALANCE_DAILY_STEP,
-    BALANCE_RAMP_DAYS,
-  } = require('../src/portfolioBalance');
-  const startedAt = new Date('2026-01-01T00:00:00.000Z');
-  const user = { _id: '1', balanceBase: BALANCE_BASE_AMOUNT, balanceUpdatedAt: startedAt };
-
-  const at = (iso) => balanceAt(user, new Date(iso).getTime());
-
-  assert.equal(at('2026-01-01T00:00:00.000Z'), BALANCE_BASE_AMOUNT);
-  assert.equal(at('2026-01-01T23:59:59.000Z'), BALANCE_BASE_AMOUNT);
-
-  // Every 24 hours adds something, but never more than the daily ceiling.
-  let previous = BALANCE_BASE_AMOUNT;
-  for (let day = 1; day <= BALANCE_RAMP_DAYS + 10; day += 1) {
-    const current = at(new Date(startedAt.getTime() + day * 24 * 60 * 60 * 1000).toISOString());
-    const increase = current - previous;
-    assert.ok(increase > 0, `day ${day} should grow the balance`);
-    assert.ok(increase <= BALANCE_DAILY_STEP, `day ${day} grew by ${increase}`);
-    previous = current;
-  }
-
-  // Once the ramp is over the balance grows by the full ceiling every day.
-  const rampEnd = at(new Date(startedAt.getTime() + BALANCE_RAMP_DAYS * 24 * 60 * 60 * 1000).toISOString());
-  const nextDay = at(new Date(startedAt.getTime() + (BALANCE_RAMP_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString());
-  assert.equal(nextDay - rampEnd, BALANCE_DAILY_STEP);
-});
-
-test('keeps the headline balance identical when the app is refreshed', async () => {
-  const { balanceAt, BALANCE_BASE_AMOUNT } = require('../src/portfolioBalance');
-  const startedAt = new Date('2026-01-01T00:00:00.000Z');
-  const user = { _id: '1', balanceBase: BALANCE_BASE_AMOUNT, balanceUpdatedAt: startedAt };
-  const now = new Date('2026-01-05T12:00:00.000Z').getTime();
-
-  const first = balanceAt(user, now);
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    assert.equal(balanceAt(user, now + attempt * 1000), first);
-  }
-
-  // A different account gets its own growth, so the amount is not shared.
-  const other = { _id: '2', balanceBase: BALANCE_BASE_AMOUNT, balanceUpdatedAt: startedAt };
-  assert.notEqual(balanceAt(other, now), first);
 });
 
 test('stores the encrypted vault so the wallet opens on another device', async () => {
