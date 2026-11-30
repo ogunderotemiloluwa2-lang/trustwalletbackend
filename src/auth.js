@@ -155,17 +155,36 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
       return response.status(400).json({ error: 'Enter your six-digit code or wallet password.' });
     }
 
-    const user = pin
-      ? await User.findOne({ pinLookup: credentialLookup(jwtSecret, 'pin', pin) }).select('+passwordHash +pinHash')
-      : await User.findOne({ passwordLookup: credentialLookup(jwtSecret, 'password', password) })
+    // The six-digit code is unique, so it identifies exactly one account. The
+    // extra match is only there to detect legacy duplicates: picking one of
+    // them at random would sign the owner into somebody else's account, so the
+    // password is required instead.
+    if (pin) {
+      const matches = await User.find({ pinLookup: credentialLookup(jwtSecret, 'pin', pin) })
+        .limit(2)
         .select('+passwordHash +pinHash');
-    const authenticated = user && (pin
-      ? Boolean(user.pinHash) && (await bcrypt.compare(pin, user.pinHash))
-      : await bcrypt.compare(password, user.passwordHash));
-    if (!authenticated) {
-      return response.status(401).json({
-        error: pin ? 'That six-digit code is not recognised.' : 'That wallet password is not recognised.',
+      if (matches.length > 1) {
+        return response.status(409).json({
+          error: 'That six-digit code is used by more than one account. Sign in with your wallet password.',
+        });
+      }
+      const user = matches[0] || null;
+      const authenticated = user && Boolean(user.pinHash) && (await bcrypt.compare(pin, user.pinHash));
+      if (!authenticated) {
+        return response.status(401).json({ error: 'That six-digit code is not recognised.' });
+      }
+      if (ensureBalanceSchedule(user, now())) await user.save();
+      return response.json({
+        token: createToken(user._id, jwtSecret, now()),
+        user: toProfile(user, now()),
       });
+    }
+
+    const user = await User.findOne({ passwordLookup: credentialLookup(jwtSecret, 'password', password) })
+      .select('+passwordHash +pinHash');
+    const authenticated = user && (await bcrypt.compare(password, user.passwordHash));
+    if (!authenticated) {
+      return response.status(401).json({ error: 'That wallet password is not recognised.' });
     }
     // Accounts created before the balance grew on a schedule are seeded here so
     // they start from the base amount rather than a stale zero.
@@ -189,8 +208,18 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
 
     const user = await User.findById(payload.sub);
     if (!user) return response.status(401).json({ error: 'Authentication required.' });
-    user.pinHash = await bcrypt.hash(pin, PASSWORD_HASH_COST);
-    user.pinLookup = credentialLookup(jwtSecret, 'pin', pin);
+    const pinHash = await bcrypt.hash(pin, PASSWORD_HASH_COST);
+    const pinLookup = credentialLookup(jwtSecret, 'pin', pin);
+    // The code identifies the account at sign-in, so it has to be unique. The
+    // check is explicit so the owner gets a clear message instead of a generic
+    // duplicate-key failure, and the unique index is the real guard against two
+    // accounts claiming the same code at the same moment.
+    const taken = await User.findOne({ pinLookup }).select('_id');
+    if (taken && String(taken._id) !== String(user._id)) {
+      return response.status(409).json({ error: 'That six-digit code is already in use. Choose another one.' });
+    }
+    user.pinHash = pinHash;
+    user.pinLookup = pinLookup;
     await user.save();
     return response.json({ user: toProfile(user, now()) });
   }));

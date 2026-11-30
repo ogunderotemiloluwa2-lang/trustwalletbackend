@@ -27,7 +27,15 @@ const indexNames = (indexes) => indexes.map((index) => index.name).sort();
 
 const syncModel = async (model) => {
   const before = indexNames(await model.collection.indexes());
-  await model.syncIndexes();
+  let indexError = null;
+  try {
+    await model.syncIndexes();
+  } catch (error) {
+    // A unique index cannot be built while the data still violates it. The
+    // report below explains what has to be fixed, so the failure is recorded
+    // instead of aborting the whole migration.
+    indexError = error;
+  }
   const after = indexNames(await model.collection.indexes());
 
   const dropped = before.filter((name) => !after.includes(name));
@@ -38,8 +46,9 @@ const syncModel = async (model) => {
   console.log(`  after  : ${after.join(', ') || '(none)'}`);
   console.log(`  dropped: ${dropped.join(', ') || '(none)'}`);
   console.log(`  created: ${created.join(', ') || '(none)'}`);
+  if (indexError) console.log(`  error  : ${indexError.message}`);
 
-  return { dropped, created };
+  return { dropped, created, indexError };
 };
 
 const main = async () => {
@@ -63,6 +72,31 @@ const main = async () => {
       ? `\nRemoved ${dropped.length} stale index(es): ${dropped.join(', ')}`
       : '\nNo stale indexes found; the schemas and the database already match.'
   );
+
+  // The six-digit code is unique, so accounts that already share one have to be
+  // resolved before the unique index can be created. They are reported rather
+  // than changed: only the owner knows which account should keep the code.
+  const duplicates = await User.aggregate([
+    { $match: { pinLookup: { $type: 'string' } } },
+    { $group: { _id: '$pinLookup', ids: { $push: '$_id' }, count: { $sum: 1 } } },
+    { $match: { count: { $gt: 1 } } },
+  ]);
+  if (duplicates.length > 0) {
+    console.log(`\n${duplicates.length} six-digit code(s) are shared by more than one account:`);
+    for (const duplicate of duplicates) {
+      console.log(`  ${duplicate.ids.map(String).join(', ')}`);
+    }
+    console.log(
+      'Those accounts must sign in with their wallet password and choose a new code.\n' +
+      'Until then the unique index on pinLookup cannot be created.'
+    );
+  }
+
+  const failed = results.filter((result) => result.indexError);
+  if (failed.length > 0) {
+    console.log(`\n${failed.length} model(s) still have an index that could not be created.`);
+    process.exitCode = 1;
+  }
 
   await mongoose.disconnect();
 };

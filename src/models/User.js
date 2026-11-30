@@ -32,11 +32,20 @@ const userSchema = new mongoose.Schema(
       select: false,
       default: null,
     },
+    // Keyed digest of the six-digit code. It is unique because the code is the
+    // only thing that identifies the account at sign-in: two accounts sharing a
+    // code would make the lookup ambiguous and send the owner into whichever
+    // account happened to be found first. The index is partial rather than
+    // sparse because the field defaults to `null`, and a sparse index still
+    // indexes explicit nulls.
     pinLookup: {
       type: String,
       select: false,
       default: null,
-      index: true,
+      index: {
+        unique: true,
+        partialFilterExpression: { pinLookup: { $type: 'string' } },
+      },
     },
     // Headline portfolio balance for the account, in USD. It is stored on the
     // account so every device shows the same amount and signing out or removing

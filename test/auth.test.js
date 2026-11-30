@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const bcrypt = require('bcryptjs');
 const express = require('express');
-const { createAuthRouter } = require('../src/auth');
+const { createAuthRouter, credentialLookup } = require('../src/auth');
 const mongoose = require('mongoose');
 const UserSchemaModel = require('../src/models/User');
 
@@ -26,6 +26,17 @@ const User = {
     ) || null;
     return {
       select: async () => match,
+    };
+  },
+  find(filter) {
+    const matches = [...users.values()].filter((user) =>
+      (filter.passwordLookup !== undefined && user.passwordLookup === filter.passwordLookup) ||
+      (filter.pinLookup !== undefined && user.pinLookup === filter.pinLookup)
+    );
+    return {
+      limit: (count) => ({
+        select: async () => matches.slice(0, count),
+      }),
     };
   },
   findById(id) {
@@ -237,6 +248,82 @@ test('stores a six-digit code and signs in with it instead of the password', asy
   });
   const profile = await profileResponse.json();
   assert.equal(profile.user.hasPin, true);
+});
+
+test('refuses a six-digit code that another account already uses', async () => {
+  const register = async (password) => {
+    const response = await fetch(`${baseUrl}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    return response.json();
+  };
+
+  const first = await register('first wallet password');
+  const second = await register('second wallet password');
+  assert.notEqual(first.user.id, second.user.id);
+
+  const claim = (token, pin) => fetch(`${baseUrl}/pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ pin }),
+  });
+
+  assert.equal((await claim(first.token, '111222')).status, 200);
+
+  const clash = await claim(second.token, '111222');
+  assert.equal(clash.status, 409);
+  assert.match((await clash.json()).error, /already in use/i);
+
+  // The second account keeps its own code, so signing in with the shared one
+  // still lands on the account that claimed it first.
+  assert.equal((await claim(second.token, '333444')).status, 200);
+  const login = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '111222' }),
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.id, first.user.id);
+});
+
+test('asks for the password when a legacy code is shared by two accounts', async () => {
+  const register = async (password) => {
+    const response = await fetch(`${baseUrl}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    return response.json();
+  };
+
+  const first = await register('legacy first password');
+  const second = await register('legacy second password');
+
+  // Simulates accounts written before the code was unique: both hold the same
+  // lookup digest, which the unique index would now reject.
+  const shared = credentialLookup('test-secret-with-more-than-thirty-two-characters', 'pin', '999888');
+  users.get(first.user.id).pinLookup = shared;
+  users.get(first.user.id).pinHash = await bcrypt.hash('999888', 4);
+  users.get(second.user.id).pinLookup = shared;
+  users.get(second.user.id).pinHash = await bcrypt.hash('999888', 4);
+
+  const ambiguous = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '999888' }),
+  });
+  assert.equal(ambiguous.status, 409);
+  assert.match((await ambiguous.json()).error, /wallet password/i);
+
+  const byPassword = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'legacy second password' }),
+  });
+  assert.equal(byPassword.status, 200);
+  assert.equal((await byPassword.json()).user.id, second.user.id);
 });
 
 test('grows the headline balance by a random amount of at most 200 every 24 hours', async () => {
