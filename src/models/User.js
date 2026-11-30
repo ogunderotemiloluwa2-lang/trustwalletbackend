@@ -46,10 +46,11 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
-    // The headline balance is a base amount that grows by a fixed step every
-    // 24 hours. Keeping the base and the moment it was set means every device
-    // computes the same amount, and the amount keeps moving while the app is
-    // closed.
+    // The headline balance is a base amount that grows once every 24 hours by a
+    // random amount of at most 200 USD, ramping up to that ceiling over the
+    // first 30 days. Keeping the base and the moment it was set means every
+    // device computes the same amount, and the amount keeps moving while the
+    // app is closed.
     balanceBase: {
       type: Number,
       default: null,
