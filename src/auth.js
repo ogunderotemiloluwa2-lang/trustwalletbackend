@@ -135,9 +135,8 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
     });
   }));
 
-  // Sign-in accepts either the six-digit code chosen during wallet setup or the
-  // wallet password, which is the fallback when the code is forgotten. The
-  // account is identified by the credential itself, so no email is needed.
+  // A password identifies the account on a new device. A known device can
+  // renew its session with its account id and six-digit wallet code.
   router.post('/login', asyncRoute(async (request, response) => {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -155,11 +154,26 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
       return response.status(400).json({ error: 'Enter your six-digit code or wallet password.' });
     }
 
-    // The six-digit code is unique, so it identifies exactly one account. The
-    // extra match is only there to detect legacy duplicates: picking one of
-    // them at random would sign the owner into somebody else's account, so the
-    // password is required instead.
     if (pin) {
+      const accountId = typeof body.accountId === 'string' ? body.accountId : '';
+      if (accountId) {
+        if (!/^[a-f\d]{24}$/i.test(accountId)) {
+          return response.status(400).json({ error: 'Sign in with your wallet password on this device.' });
+        }
+        const user = await User.findById(accountId).select('+pinHash');
+        const authenticated = user && Boolean(user.pinHash) && (await bcrypt.compare(pin, user.pinHash));
+        if (!authenticated) {
+          return response.status(401).json({ error: 'That six-digit code is not recognised.' });
+        }
+        if (ensureBalanceSchedule(user, now())) await user.save();
+        return response.json({
+          token: createToken(user._id, jwtSecret, now()),
+          user: toProfile(user, now()),
+        });
+      }
+
+      // Older clients send only a code. Keep them working when it identifies a
+      // single account, but never choose arbitrarily when accounts share it.
       const matches = await User.find({ pinLookup: credentialLookup(jwtSecret, 'pin', pin) })
         .limit(2)
         .select('+passwordHash +pinHash');
@@ -195,7 +209,7 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
     });
   }));
 
-  // Stores the six-digit code that replaces the password for future sign-ins.
+  // Stores the six-digit code used to open the wallet on a known device.
   router.post('/pin', asyncRoute(async (request, response) => {
     const payload = verifyToken(readBearerToken(request), jwtSecret, now());
     if (!payload) return response.status(401).json({ error: 'Authentication required.' });
@@ -209,17 +223,8 @@ const createAuthRouter = ({ User, jwtSecret, now = Date.now }) => {
     const user = await User.findById(payload.sub);
     if (!user) return response.status(401).json({ error: 'Authentication required.' });
     const pinHash = await bcrypt.hash(pin, PASSWORD_HASH_COST);
-    const pinLookup = credentialLookup(jwtSecret, 'pin', pin);
-    // The code identifies the account at sign-in, so it has to be unique. The
-    // check is explicit so the owner gets a clear message instead of a generic
-    // duplicate-key failure, and the unique index is the real guard against two
-    // accounts claiming the same code at the same moment.
-    const taken = await User.findOne({ pinLookup }).select('_id');
-    if (taken && String(taken._id) !== String(user._id)) {
-      return response.status(409).json({ error: 'That six-digit code is already in use. Choose another one.' });
-    }
     user.pinHash = pinHash;
-    user.pinLookup = pinLookup;
+    user.pinLookup = credentialLookup(jwtSecret, 'pin', pin);
     await user.save();
     return response.json({ user: toProfile(user, now()) });
   }));

@@ -25,27 +25,21 @@ const userSchema = new mongoose.Schema(
       select: false,
       index: true,
     },
-    // Six-digit code used to sign in after the wallet has been created. Stored
-    // as a bcrypt hash and never returned to the client.
+    // Six-digit code used to open the wallet after account sign-in. Stored as
+    // a bcrypt hash and never returned to the client.
     pinHash: {
       type: String,
       select: false,
       default: null,
     },
-    // Keyed digest of the six-digit code. It is unique because the code is the
-    // only thing that identifies the account at sign-in: two accounts sharing a
-    // code would make the lookup ambiguous and send the owner into whichever
-    // account happened to be found first. The index is partial rather than
-    // sparse because the field defaults to `null`, and a sparse index still
-    // indexes explicit nulls.
+    // Keyed digest for legacy PIN-only sign-ins. Current clients pair the PIN
+    // with the account id, so different accounts may safely choose the same
+    // code.
     pinLookup: {
       type: String,
       select: false,
       default: null,
-      index: {
-        unique: true,
-        partialFilterExpression: { pinLookup: { $type: 'string' } },
-      },
+      index: true,
     },
     // Headline portfolio balance for the account, in USD. It is stored on the
     // account so every device shows the same amount and signing out or removing

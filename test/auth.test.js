@@ -14,7 +14,7 @@ const query = (user) => ({
 });
 const User = {
   async create(record) {
-    const user = { _id: String(users.size + 1), ...record };
+    const user = { _id: String(users.size + 1).padStart(24, '0'), ...record };
     user.save = async () => user;
     users.set(user._id, user);
     return user;
@@ -65,6 +65,7 @@ test('enables Mongoose filter sanitization and validates user schema fields', as
   assert.equal(UserSchemaModel.schema.path('passwordHash').options.select, false);
   assert.equal(UserSchemaModel.schema.path('passwordLookup').options.select, false);
   assert.equal(UserSchemaModel.schema.path('pinHash').options.select, false);
+  assert.equal(UserSchemaModel.schema.path('pinLookup').options.unique, undefined);
   assert.equal(UserSchemaModel.schema.path('email'), undefined);
   await assert.rejects(
     new UserSchemaModel({ passwordHash: 'hash' }).validate(),
@@ -79,7 +80,7 @@ test('registers a user with a password hash and returns a profile without the ha
     body: JSON.stringify({ password: 'a secure password', name: 'Person' }),
   });
   const data = await response.json();
-  const savedUser = users.get('1');
+  const savedUser = users.get('000000000000000000000001');
 
   assert.equal(response.status, 201);
   assert.equal(data.user.name, 'Person');
@@ -123,7 +124,7 @@ test('authenticates login and returns the profile from the bearer token', async 
   assert.equal(login.status, 200);
   assert.equal(profileResponse.status, 200);
   assert.deepEqual(profile.user, {
-    id: '1',
+    id: '000000000000000000000001',
     name: 'Person',
     hasPin: false,
     balance: 5845,
@@ -225,7 +226,7 @@ test('stores a six-digit code and signs in with it instead of the password', asy
   const savedBody = await saved.json();
   assert.equal(saved.status, 200);
   assert.equal(savedBody.user.hasPin, true);
-  assert.notEqual(users.get('1').pinHash, '123456');
+  assert.notEqual(users.get('000000000000000000000001').pinHash, '123456');
 
   const pinLogin = await fetch(`${baseUrl}/login`, {
     method: 'POST',
@@ -250,7 +251,7 @@ test('stores a six-digit code and signs in with it instead of the password', asy
   assert.equal(profile.user.hasPin, true);
 });
 
-test('refuses a six-digit code that another account already uses', async () => {
+test('allows different accounts to share a code and scopes sign-in to the account id', async () => {
   const register = async (password) => {
     const response = await fetch(`${baseUrl}/register`, {
       method: 'POST',
@@ -272,20 +273,23 @@ test('refuses a six-digit code that another account already uses', async () => {
 
   assert.equal((await claim(first.token, '111222')).status, 200);
 
-  const clash = await claim(second.token, '111222');
-  assert.equal(clash.status, 409);
-  assert.match((await clash.json()).error, /already in use/i);
+  const sharedCode = await claim(second.token, '111222');
+  assert.equal(sharedCode.status, 200);
 
-  // The second account keeps its own code, so signing in with the shared one
-  // still lands on the account that claimed it first.
-  assert.equal((await claim(second.token, '333444')).status, 200);
   const login = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '111222', accountId: second.user.id }),
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.id, second.user.id);
+
+  const ambiguousLegacyLogin = await fetch(`${baseUrl}/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin: '111222' }),
   });
-  assert.equal(login.status, 200);
-  assert.equal((await login.json()).user.id, first.user.id);
+  assert.equal(ambiguousLegacyLogin.status, 409);
 });
 
 test('asks for the password when a legacy code is shared by two accounts', async () => {
@@ -301,8 +305,7 @@ test('asks for the password when a legacy code is shared by two accounts', async
   const first = await register('legacy first password');
   const second = await register('legacy second password');
 
-  // Simulates accounts written before the code was unique: both hold the same
-  // lookup digest, which the unique index would now reject.
+  // Simulates legacy PIN-only sign-in when the code is shared by two accounts.
   const shared = credentialLookup('test-secret-with-more-than-thirty-two-characters', 'pin', '999888');
   users.get(first.user.id).pinLookup = shared;
   users.get(first.user.id).pinHash = await bcrypt.hash('999888', 4);

@@ -2,12 +2,8 @@
 /**
  * Aligns the MongoDB indexes with the Mongoose schemas.
  *
- * The account schema used to be email-based. When accounts moved to credential
- * lookups the `email` field was removed from the schema, but the unique
- * `email_1` index stayed behind in MongoDB. Because the field no longer exists,
- * every new account is stored without an email, so all of them share the same
- * missing index key: only the first account can be inserted and every later
- * signup fails with a duplicate key error (E11000).
+ * Aligns database indexes after account schema changes, including replacing
+ * the globally unique PIN lookup index with a non-unique index.
  *
  * `syncIndexes()` drops indexes that are not part of the schema and creates the
  * ones that are missing, which removes that stale index. It is idempotent, so
@@ -72,25 +68,6 @@ const main = async () => {
       ? `\nRemoved ${dropped.length} stale index(es): ${dropped.join(', ')}`
       : '\nNo stale indexes found; the schemas and the database already match.'
   );
-
-  // The six-digit code is unique, so accounts that already share one have to be
-  // resolved before the unique index can be created. They are reported rather
-  // than changed: only the owner knows which account should keep the code.
-  const duplicates = await User.aggregate([
-    { $match: { pinLookup: { $type: 'string' } } },
-    { $group: { _id: '$pinLookup', ids: { $push: '$_id' }, count: { $sum: 1 } } },
-    { $match: { count: { $gt: 1 } } },
-  ]);
-  if (duplicates.length > 0) {
-    console.log(`\n${duplicates.length} six-digit code(s) are shared by more than one account:`);
-    for (const duplicate of duplicates) {
-      console.log(`  ${duplicate.ids.map(String).join(', ')}`);
-    }
-    console.log(
-      'Those accounts must sign in with their wallet password and choose a new code.\n' +
-      'Until then the unique index on pinLookup cannot be created.'
-    );
-  }
 
   const failed = results.filter((result) => result.indexError);
   if (failed.length > 0) {

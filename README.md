@@ -15,7 +15,7 @@ in the browser and never reach this service.
 | --- | --- | --- | --- |
 | `GET` | `/health` | – | Liveness probe, returns `{"status":"ok"}` |
 | `POST` | `/api/auth/register` | – | Create an account, returns a profile + JWT |
-| `POST` | `/api/auth/login` | – | Exchange the password **or** the six-digit code for a profile + JWT |
+| `POST` | `/api/auth/login` | – | Exchange a wallet password or a known account id + six-digit code for a profile + JWT |
 | `POST` | `/api/auth/pin` | Bearer | Store the six-digit sign-in code for the session account |
 | `GET` | `/api/auth/me` | Bearer | Return the profile for the session token |
 | `POST` | `/api/auth/balance` | `Bearer` | Store the headline balance on the account |
@@ -24,12 +24,12 @@ in the browser and never reach this service.
 
 Session tokens are HMAC-SHA256 JWTs valid for one hour.
 
-`POST /api/auth/login` accepts `{ "pin" }` or `{ "password" }`. The six-digit code
-is the normal sign-in; the wallet password is the fallback when the code is
-forgotten. Because there is no email address, the account is located with a
-keyed digest of the submitted credential (`passwordLookup` / `pinLookup`) and
-then verified against the bcrypt hash, so a database dump alone cannot be used
-to enumerate accounts.
+`POST /api/auth/login` accepts `{ "password" }` on a new device or
+`{ "accountId", "pin" }` on a device that already knows the account. The wallet
+password identifies the account; the six-digit code opens its encrypted vault.
+Codes are scoped to an account and may be reused by different owners. Passwords
+are located with a keyed digest and checked against bcrypt hashes; codes are
+checked against the bcrypt hash stored for that account.
 
 The profile returned by every auth route includes `hasPin`, which tells the front
 end whether the account already has a six-digit code, and `balance`, the headline
@@ -61,12 +61,9 @@ npm run migrate:db   # align MongoDB indexes with the Mongoose schemas
 drops indexes that are no longer part of a schema and creates any that are
 missing, and it is idempotent, so it is safe to run repeatedly.
 
-Run it after deploying a schema change that removes or renames a field. The
-account schema used to be email-based; when accounts moved to credential
-lookups the `email` field was removed but its unique index stayed in MongoDB.
-Because new accounts have no email, they all shared the same missing index key,
-so only the first signup succeeded and every later one failed with a duplicate
-key error. `npm run migrate:db` removes that stale index.
+Run it after deploying a schema change that removes or renames a field, or
+changes an index's uniqueness. This migration removes the old unique PIN lookup
+index so different accounts can choose the same code.
 
 ## Environment variables
 

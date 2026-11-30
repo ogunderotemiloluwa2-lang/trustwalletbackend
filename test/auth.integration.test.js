@@ -108,7 +108,7 @@ describeWithDatabase('MongoDB integration', () => {
     assert.ok(stored.createdAt instanceof Date, 'timestamps should be enabled');
   });
 
-  it('signs in with the six-digit code and falls back to the wallet password', async () => {
+  it('signs in with the wallet password and verifies the code for its account', async () => {
     const login = await call('POST', '/api/auth/login', { password: TEST_PASSWORD });
     assert.equal(login.status, 200, JSON.stringify(login.body));
     assert.equal(typeof login.body.token, 'string');
@@ -122,7 +122,10 @@ describeWithDatabase('MongoDB integration', () => {
     assert.equal(pin.status, 200, JSON.stringify(pin.body));
     assert.equal(pin.body.user.hasPin, true);
 
-    const pinLogin = await call('POST', '/api/auth/login', { pin: '246810' });
+    const pinLogin = await call('POST', '/api/auth/login', {
+      accountId: login.body.user.id,
+      pin: '246810',
+    });
     assert.equal(pinLogin.status, 200, JSON.stringify(pinLogin.body));
     assert.equal(pinLogin.body.user.hasPin, true);
   });
@@ -150,6 +153,21 @@ describeWithDatabase('MongoDB integration', () => {
 
     const login = await call('POST', '/api/auth/login', { password: SECOND_TEST_PASSWORD });
     assert.equal(login.status, 200, JSON.stringify(login.body));
+
+    const sharedCode = await call(
+      'POST',
+      '/api/auth/pin',
+      { pin: '246810' },
+      login.body.token
+    );
+    assert.equal(sharedCode.status, 200, JSON.stringify(sharedCode.body));
+
+    const scopedLogin = await call('POST', '/api/auth/login', {
+      accountId: login.body.user.id,
+      pin: '246810',
+    });
+    assert.equal(scopedLogin.status, 200, JSON.stringify(scopedLogin.body));
+    assert.equal(scopedLogin.body.user.id, login.body.user.id);
   });
 
   it('has no stale index on a field the schema no longer defines', async () => {
